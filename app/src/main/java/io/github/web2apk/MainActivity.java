@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -47,8 +45,6 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private ValueCallback<Uri[]> filePathCallback;
     private long lastBackPress;
-    private View cursor; // TV only: on-screen pointer moved with the remote
-    private float cursorX, cursorY;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -72,7 +68,6 @@ public class MainActivity extends Activity {
         root.addView(progress, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (3 * dp)));
         setContentView(root);
-        if (BuildConfig.IS_TV) addCursor(dp);
 
         configureWebView();
 
@@ -283,88 +278,44 @@ public class MainActivity extends Activity {
         if (hasFocus) applyImmersive(wantsImmersive() || customView != null);
     }
 
-    // ---- Remote-control cursor ---------------------------------------------------
+    // ---- Spatial navigation (TV) -------------------------------------------------
 
-    private void addCursor(float dp) {
-        GradientDrawable dot = new GradientDrawable();
-        dot.setShape(GradientDrawable.OVAL);
-        dot.setColor(Color.WHITE);
-        dot.setStroke((int) (3 * dp), Color.BLACK);
-        cursor = new View(this);
-        cursor.setBackground(dot);
-        cursor.setElevation(100 * dp);
-        root.addView(cursor, new FrameLayout.LayoutParams((int) (18 * dp), (int) (18 * dp)));
-        root.post(() -> {
-            cursorX = root.getWidth() / 2f;
-            cursorY = root.getHeight() / 2f;
-            placeCursor();
-        });
-    }
-
-    private void placeCursor() {
-        cursor.setX(cursorX - cursor.getWidth() / 2f);
-        cursor.setY(cursorY - cursor.getHeight() / 2f);
-        cursor.bringToFront();
-    }
+    private static final String NAV_JS = "(function(dir){ var S='a[href],button,input:not([type=hidden]),select,textarea,summary,video,[tabindex]:not([tabindex=\"-1\"]),[onclick],[role=button],[role=link],[role=tab],[role=menuitem]'; var W=innerWidth,H=innerHeight; var list=[].slice.call(document.querySelectorAll('body *')).filter(function(e){ var c=getComputedStyle(e); var hit=e.matches(S)||(c.cursor==='pointer'&&getComputedStyle(e.parentElement).cursor!=='pointer'); if(!hit||e.disabled||c.visibility==='hidden'||c.pointerEvents==='none')return false; var r=e.getBoundingClientRect(); if(r.width<2||r.height<2||r.right<=0||r.left>=W)return false; var x=r.left+r.width/2,y=r.top+r.height/2; if(y>=0&&y<H){var t=document.elementFromPoint(x,y);if(t&&t!==e&&!e.contains(t)&&!t.contains(e))return false;} return true; }); var cur=window.__navEl; if(cur&&(list.indexOf(cur)<0||cur.getBoundingClientRect().bottom<=0||cur.getBoundingClientRect().top>=H))cur=null; function mark(e){ var o=window.__navEl; if(o){o.style.outline=o.__outline||'';o.style.outlineOffset=o.__offset||'';} e.__outline=e.style.outline;e.__offset=e.style.outlineOffset; e.style.outline='4px solid #4da3ff';e.style.outlineOffset='2px'; window.__navEl=e; e.scrollIntoView({block:'nearest',inline:'nearest'}); } if(dir==='ok'){ if(!cur)return null; var b=cur.getBoundingClientRect(); return [(b.left+b.width/2)/W,(b.top+b.height/2)/H]; } var best=null,score=1e9; if(!cur){ list.forEach(function(e){var r=e.getBoundingClientRect(); if(r.bottom<=0||r.top>=H)return; var s=r.top*10+r.left;if(s<score){score=s;best=e;}}); }else{ var a=cur.getBoundingClientRect(); var v=dir==='up'||dir==='down', back=dir==='up'||dir==='left'; list.forEach(function(e){if(e===cur)return;var r=e.getBoundingClientRect(); var am=v?(a.top+a.bottom)/2:(a.left+a.right)/2, bm=v?(r.top+r.bottom)/2:(r.left+r.right)/2; if(back?bm>=am-1:bm<=am+1)return; var gap=Math.max(0,back?(v?a.top-r.bottom:a.left-r.right):(v?r.top-a.bottom:r.left-a.right)); var side=v?Math.max(0,r.left-a.right,a.left-r.right):Math.max(0,r.top-a.bottom,a.top-r.bottom); var off=Math.abs(v?(r.left+r.right-a.left-a.right)/2:(r.top+r.bottom-a.top-a.bottom)/2); var s=gap+side*3+off*0.3; if(s<score){score=s;best=e;}}); } var far=best&&(best.getBoundingClientRect().top>H*1.3||best.getBoundingClientRect().bottom<-H*0.3); if(best&&!far)mark(best); else if(dir==='up')scrollBy(0,-H*0.4); else if(dir==='down')scrollBy(0,H*0.4); return null; })";
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (cursor == null) return super.dispatchKeyEvent(event);
-        int key = event.getKeyCode();
-        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        int dx = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
-        int dy = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
-        if (dx != 0 || dy != 0) {
-            if (down) moveCursor(dx, dy, event.getRepeatCount());
-            return true;
+        if (!BuildConfig.IS_TV || customView != null) return super.dispatchKeyEvent(event);
+        String dir;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP: dir = "up"; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: dir = "down"; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: dir = "left"; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: dir = "right"; break;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER: dir = "ok"; break;
+            default: return super.dispatchKeyEvent(event);
         }
-        if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
-            if (down && event.getRepeatCount() == 0) tap();
-            return true;
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+                && !(dir.equals("ok") && event.getRepeatCount() > 0)) {
+            webView.evaluateJavascript(NAV_JS + "('" + dir + "')", this::tapAt);
         }
-        return super.dispatchKeyEvent(event);
+        return true;
     }
 
-    private void moveCursor(int dx, int dy, int repeat) {
-        float dp = getResources().getDisplayMetrics().density;
-        // Holding a direction speeds the pointer up
-        float step = Math.min(12 + repeat * 3, 48) * dp;
-        cursorX = Math.max(0, Math.min(root.getWidth() - 1, cursorX + dx * step));
-        float wantedY = cursorY + dy * step;
-        float edge = 40 * dp;
-        // Pushing against the top or bottom scrolls the page
-        if (customView == null && (wantedY < edge || wantedY > root.getHeight() - edge)) {
-            scrollAt(dy);
-        }
-        cursorY = Math.max(0, Math.min(root.getHeight() - 1, wantedY));
-        placeCursor();
-    }
-
-    private void scrollAt(int direction) {
-        // A mouse-wheel event also scrolls panels inside the page
+    /** Taps the highlighted item. The result is "[x,y]" as fractions of the screen, or "null". */
+    private void tapAt(String result) {
+        if (result == null || !result.startsWith("[")) return;
+        String[] p = result.substring(1, result.length() - 1).split(",");
+        float x = Float.parseFloat(p[0]) * webView.getWidth();
+        float y = Float.parseFloat(p[1]) * webView.getHeight();
         long now = SystemClock.uptimeMillis();
-        MotionEvent.PointerProperties[] props = {new MotionEvent.PointerProperties()};
-        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
-        MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
-        coords[0].x = cursorX;
-        coords[0].y = cursorY;
-        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, -direction * 2f);
-        MotionEvent wheel = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
-                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
-        webView.dispatchGenericMotionEvent(wheel);
-        wheel.recycle();
-    }
-
-    private void tap() {
-        View target = customView != null ? customView : webView;
-        long now = SystemClock.uptimeMillis();
-        MotionEvent press = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX, cursorY, 0);
-        MotionEvent release = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cursorX, cursorY, 0);
+        MotionEvent press = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+        MotionEvent release = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0);
         press.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
         release.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-        target.dispatchTouchEvent(press);
-        target.postDelayed(() -> {
-            target.dispatchTouchEvent(release);
+        webView.dispatchTouchEvent(press);
+        webView.postDelayed(() -> {
+            webView.dispatchTouchEvent(release);
             press.recycle();
             release.recycle();
         }, 60);
