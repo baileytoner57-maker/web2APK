@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -30,6 +29,9 @@ import android.widget.Toast;
 /**
  * Full-screen WebView wrapper. One class serves both the "tv" and "phone" flavors;
  * differences are driven by BuildConfig.IS_TV / FULLSCREEN / USER_AGENT_MODE.
+ *
+ * TV mode relies on WebView's built-in spatial navigation, which is on by default for
+ * devices without a touchscreen, so D-pad and OK presses are deliberately not intercepted.
  */
 public class MainActivity extends Activity {
 
@@ -45,6 +47,11 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private ValueCallback<Uri[]> filePathCallback;
     private long lastBackPress;
+    private WebChromeClient chromeClient; // kept here: getWebChromeClient() needs Android 8
+
+    private static final String ENABLE_FIRE_MODE =
+            "(function(){var b=document.getElementById('fireBtn');"
+                    + "if(b&&b.getAttribute('aria-pressed')!=='true'){b.click();b.blur();}})()";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -98,7 +105,8 @@ public class MainActivity extends Activity {
         cookies.setAcceptThirdPartyCookies(webView, true);
 
         webView.setWebViewClient(new AppWebViewClient());
-        webView.setWebChromeClient(new AppChromeClient());
+        chromeClient = new AppChromeClient();
+        webView.setWebChromeClient(chromeClient);
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
                 openExternally(Uri.parse(url)));
         webView.setFocusable(true);
@@ -124,6 +132,11 @@ public class MainActivity extends Activity {
     }
 
     // ---- Navigation --------------------------------------------------------------
+
+    private boolean isOurSite(Uri uri) {
+        String home = Uri.parse(BuildConfig.APP_URL).getHost();
+        return home != null && home.equalsIgnoreCase(uri.getHost());
+    }
 
     private boolean handleUrl(String url) {
         Uri uri = Uri.parse(url);
@@ -177,7 +190,19 @@ public class MainActivity extends Activity {
     private class AppWebViewClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return handleUrl(request.getUrl().toString());
+            Uri uri = request.getUrl();
+            if (!BuildConfig.IS_TV) return handleUrl(uri.toString());
+            String scheme = uri.getScheme();
+            boolean web = "http".equals(scheme) || "https".equals(scheme);
+            // Frames (the video player) may load web pages but never launch other apps
+            if (!request.isForMainFrame()) return !web && !"about".equals(scheme);
+            if (isOurSite(uri)) return false;
+            // Trailers open in YouTube; other redirects (usually ads) are blocked
+            String host = uri.getHost();
+            if (web && host != null && (host.equals("youtube.com") || host.endsWith(".youtube.com"))) {
+                openExternally(uri);
+            }
+            return true;
         }
 
         @SuppressWarnings("deprecation")
@@ -194,6 +219,11 @@ public class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             progress.setVisibility(View.GONE);
+            if (BuildConfig.IS_TV) {
+                // Switch on the website's own Fire TV mode (it has its own highlight and remote controls)
+                if (isOurSite(Uri.parse(url))) view.evaluateJavascript(ENABLE_FIRE_MODE, null);
+                focusPage();
+            }
         }
 
         @Override
@@ -223,6 +253,8 @@ public class MainActivity extends Activity {
             root.addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             applyImmersive(true);
+            view.setFocusable(true);
+            view.requestFocus(); // so the remote controls the video
         }
 
         @Override
@@ -234,6 +266,7 @@ public class MainActivity extends Activity {
             if (customViewCallback != null) customViewCallback.onCustomViewHidden();
             customViewCallback = null;
             applyImmersive(wantsImmersive());
+            focusPage();
         }
 
         @Override
@@ -275,50 +308,10 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) applyImmersive(wantsImmersive() || customView != null);
-    }
-
-    // ---- Spatial navigation (TV) -------------------------------------------------
-
-    private static final String NAV_JS = "(function(dir){ var S='a[href],button,input:not([type=hidden]),select,textarea,summary,video,[tabindex]:not([tabindex=\"-1\"]),[onclick],[role=button],[role=link],[role=tab],[role=menuitem]'; var W=innerWidth,H=innerHeight; var list=[].slice.call(document.querySelectorAll('body *')).filter(function(e){ var c=getComputedStyle(e); var hit=e.matches(S)||(c.cursor==='pointer'&&getComputedStyle(e.parentElement).cursor!=='pointer'); if(!hit||e.disabled||c.visibility==='hidden'||c.pointerEvents==='none')return false; var r=e.getBoundingClientRect(); if(r.width<2||r.height<2||r.right<=0||r.left>=W)return false; var x=r.left+r.width/2,y=r.top+r.height/2; if(y>=0&&y<H){var t=document.elementFromPoint(x,y);if(t&&t!==e&&!e.contains(t)&&!t.contains(e))return false;} return true; }); var cur=window.__navEl; if(cur&&(list.indexOf(cur)<0||cur.getBoundingClientRect().bottom<=0||cur.getBoundingClientRect().top>=H))cur=null; function mark(e){ var o=window.__navEl; if(o){o.style.outline=o.__outline||'';o.style.outlineOffset=o.__offset||'';} e.__outline=e.style.outline;e.__offset=e.style.outlineOffset; e.style.outline='4px solid #4da3ff';e.style.outlineOffset='2px'; window.__navEl=e; e.scrollIntoView({block:'nearest',inline:'nearest'}); } if(dir==='ok'){ if(!cur)return null; var b=cur.getBoundingClientRect(); return [(b.left+b.width/2)/W,(b.top+b.height/2)/H]; } var best=null,score=1e9; if(!cur){ list.forEach(function(e){var r=e.getBoundingClientRect(); if(r.bottom<=0||r.top>=H)return; var s=r.top*10+r.left;if(s<score){score=s;best=e;}}); }else{ var a=cur.getBoundingClientRect(); var v=dir==='up'||dir==='down', back=dir==='up'||dir==='left'; list.forEach(function(e){if(e===cur)return;var r=e.getBoundingClientRect(); var am=v?(a.top+a.bottom)/2:(a.left+a.right)/2, bm=v?(r.top+r.bottom)/2:(r.left+r.right)/2; if(back?bm>=am-1:bm<=am+1)return; var gap=Math.max(0,back?(v?a.top-r.bottom:a.left-r.right):(v?r.top-a.bottom:r.left-a.right)); var side=v?Math.max(0,r.left-a.right,a.left-r.right):Math.max(0,r.top-a.bottom,a.top-r.bottom); var off=Math.abs(v?(r.left+r.right-a.left-a.right)/2:(r.top+r.bottom-a.top-a.bottom)/2); var s=gap+side*3+off*0.3; if(s<score){score=s;best=e;}}); } var far=best&&(best.getBoundingClientRect().top>H*1.3||best.getBoundingClientRect().bottom<-H*0.3); if(best&&!far)mark(best); else if(dir==='up')scrollBy(0,-H*0.4); else if(dir==='down')scrollBy(0,H*0.4); return null; })";
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (!BuildConfig.IS_TV || customView != null) return super.dispatchKeyEvent(event);
-        String dir;
-        switch (event.getKeyCode()) {
-            case KeyEvent.KEYCODE_DPAD_UP: dir = "up"; break;
-            case KeyEvent.KEYCODE_DPAD_DOWN: dir = "down"; break;
-            case KeyEvent.KEYCODE_DPAD_LEFT: dir = "left"; break;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: dir = "right"; break;
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER: dir = "ok"; break;
-            default: return super.dispatchKeyEvent(event);
+        if (hasFocus) {
+            applyImmersive(wantsImmersive() || customView != null);
+            focusPage(); // e.g. after closing the menu
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN
-                && !(dir.equals("ok") && event.getRepeatCount() > 0)) {
-            webView.evaluateJavascript(NAV_JS + "('" + dir + "')", this::tapAt);
-        }
-        return true;
-    }
-
-    /** Taps the highlighted item. The result is "[x,y]" as fractions of the screen, or "null". */
-    private void tapAt(String result) {
-        if (result == null || !result.startsWith("[")) return;
-        String[] p = result.substring(1, result.length() - 1).split(",");
-        float x = Float.parseFloat(p[0]) * webView.getWidth();
-        float y = Float.parseFloat(p[1]) * webView.getHeight();
-        long now = SystemClock.uptimeMillis();
-        MotionEvent press = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-        MotionEvent release = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0);
-        press.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-        release.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-        webView.dispatchTouchEvent(press);
-        webView.postDelayed(() -> {
-            webView.dispatchTouchEvent(release);
-            press.recycle();
-            release.recycle();
-        }, 60);
     }
 
     // ---- Keys / back -------------------------------------------------------------
@@ -330,6 +323,11 @@ public class MainActivity extends Activity {
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    /** Gives the page the remote's key presses again. */
+    private void focusPage() {
+        if (customView == null) webView.requestFocus();
     }
 
     private void showMenu() {
@@ -349,7 +347,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (customView != null) {
-            webView.getWebChromeClient().onHideCustomView();
+            chromeClient.onHideCustomView();
             return;
         }
         if (webView.canGoBack()) {
