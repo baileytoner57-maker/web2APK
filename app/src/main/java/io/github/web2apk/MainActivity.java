@@ -5,12 +5,15 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -44,6 +47,8 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private ValueCallback<Uri[]> filePathCallback;
     private long lastBackPress;
+    private View cursor; // TV only: on-screen pointer moved with the remote
+    private float cursorX, cursorY;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -67,6 +72,7 @@ public class MainActivity extends Activity {
         root.addView(progress, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (3 * dp)));
         setContentView(root);
+        if (BuildConfig.IS_TV) addCursor(dp);
 
         configureWebView();
 
@@ -275,6 +281,93 @@ public class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) applyImmersive(wantsImmersive() || customView != null);
+    }
+
+    // ---- Remote-control cursor ---------------------------------------------------
+
+    private void addCursor(float dp) {
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(Color.WHITE);
+        dot.setStroke((int) (3 * dp), Color.BLACK);
+        cursor = new View(this);
+        cursor.setBackground(dot);
+        cursor.setElevation(100 * dp);
+        root.addView(cursor, new FrameLayout.LayoutParams((int) (18 * dp), (int) (18 * dp)));
+        root.post(() -> {
+            cursorX = root.getWidth() / 2f;
+            cursorY = root.getHeight() / 2f;
+            placeCursor();
+        });
+    }
+
+    private void placeCursor() {
+        cursor.setX(cursorX - cursor.getWidth() / 2f);
+        cursor.setY(cursorY - cursor.getHeight() / 2f);
+        cursor.bringToFront();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (cursor == null) return super.dispatchKeyEvent(event);
+        int key = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        int dx = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : key == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+        int dy = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : key == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
+        if (dx != 0 || dy != 0) {
+            if (down) moveCursor(dx, dy, event.getRepeatCount());
+            return true;
+        }
+        if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
+            if (down && event.getRepeatCount() == 0) tap();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void moveCursor(int dx, int dy, int repeat) {
+        float dp = getResources().getDisplayMetrics().density;
+        // Holding a direction speeds the pointer up
+        float step = Math.min(12 + repeat * 3, 48) * dp;
+        cursorX = Math.max(0, Math.min(root.getWidth() - 1, cursorX + dx * step));
+        float wantedY = cursorY + dy * step;
+        float edge = 40 * dp;
+        // Pushing against the top or bottom scrolls the page
+        if (customView == null && (wantedY < edge || wantedY > root.getHeight() - edge)) {
+            scrollAt(dy);
+        }
+        cursorY = Math.max(0, Math.min(root.getHeight() - 1, wantedY));
+        placeCursor();
+    }
+
+    private void scrollAt(int direction) {
+        // A mouse-wheel event also scrolls panels inside the page
+        long now = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties[] props = {new MotionEvent.PointerProperties()};
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
+        coords[0].x = cursorX;
+        coords[0].y = cursorY;
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, -direction * 2f);
+        MotionEvent wheel = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_MOUSE, 0);
+        webView.dispatchGenericMotionEvent(wheel);
+        wheel.recycle();
+    }
+
+    private void tap() {
+        View target = customView != null ? customView : webView;
+        long now = SystemClock.uptimeMillis();
+        MotionEvent press = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX, cursorY, 0);
+        MotionEvent release = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, cursorX, cursorY, 0);
+        press.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        release.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        target.dispatchTouchEvent(press);
+        target.postDelayed(() -> {
+            target.dispatchTouchEvent(release);
+            press.recycle();
+            release.recycle();
+        }, 60);
     }
 
     // ---- Keys / back -------------------------------------------------------------
