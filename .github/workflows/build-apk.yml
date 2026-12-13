@@ -137,7 +137,7 @@ jobs:
       - name: 安装 Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.13"
 
       - name: 编译 APK
         run: |
