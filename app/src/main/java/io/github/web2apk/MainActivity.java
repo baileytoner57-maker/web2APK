@@ -49,6 +49,11 @@ public class MainActivity extends Activity {
     private long lastBackPress;
     private WebChromeClient chromeClient; // kept here: getWebChromeClient() needs Android 8
 
+    private static final String EXIT_PLAYER_FULL =
+            "(function(){if(!document.querySelector('.fire-full'))return false;"
+                    + "document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));"
+                    + "return true;})()";
+
     private static final String ENABLE_FIRE_MODE =
             "(function(){var b=document.getElementById('fireBtn');"
                     + "if(b&&b.getAttribute('aria-pressed')!=='true'){b.click();b.blur();}})()";
@@ -105,7 +110,9 @@ public class MainActivity extends Activity {
         cookies.setAcceptThirdPartyCookies(webView, true);
 
         webView.setWebViewClient(new AppWebViewClient());
-        chromeClient = new AppChromeClient();
+        // TV gets no native full screen: it drew the player small in a corner and cut off the
+        // website's buttons. The website's own full screen fills the whole (immersive) window instead.
+        chromeClient = BuildConfig.IS_TV ? new AppChromeClient() : new VideoChromeClient();
         webView.setWebChromeClient(chromeClient);
         webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) ->
                 openExternally(Uri.parse(url)));
@@ -240,7 +247,23 @@ public class MainActivity extends Activity {
             progress.setProgress(newProgress);
         }
 
-        // HTML5 video fullscreen
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                         FileChooserParams params) {
+            if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+            filePathCallback = callback;
+            try {
+                startActivityForResult(params.createIntent(), FILE_REQUEST);
+                return true;
+            } catch (Exception e) {
+                filePathCallback = null;
+                return false;
+            }
+        }
+    }
+
+    /** Phone only. WebView offers HTML5 full screen only if these two methods are overridden. */
+    private class VideoChromeClient extends AppChromeClient {
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             if (customView != null) {
@@ -267,20 +290,6 @@ public class MainActivity extends Activity {
             customViewCallback = null;
             applyImmersive(wantsImmersive());
             focusPage();
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
-                                         FileChooserParams params) {
-            if (filePathCallback != null) filePathCallback.onReceiveValue(null);
-            filePathCallback = callback;
-            try {
-                startActivityForResult(params.createIntent(), FILE_REQUEST);
-                return true;
-            } catch (Exception e) {
-                filePathCallback = null;
-                return false;
-            }
         }
     }
 
@@ -350,13 +359,24 @@ public class MainActivity extends Activity {
             chromeClient.onHideCustomView();
             return;
         }
+        if (BuildConfig.IS_TV) {
+            // If the website's player is full screen, Back leaves full screen (the site listens for Escape)
+            webView.evaluateJavascript(EXIT_PLAYER_FULL, closed -> {
+                if (!"true".equals(closed)) goBackOrExit();
+            });
+            return;
+        }
+        goBackOrExit();
+    }
+
+    private void goBackOrExit() {
         if (webView.canGoBack()) {
             webView.goBack();
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (now - lastBackPress < 2000) {
-            super.onBackPressed();
+            finish();
         } else {
             lastBackPress = now;
             Toast.makeText(this, R.string.press_back_again, Toast.LENGTH_SHORT).show();
