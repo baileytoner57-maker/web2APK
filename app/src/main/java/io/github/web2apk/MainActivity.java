@@ -49,6 +49,9 @@ public class MainActivity extends Activity {
     private long lastBackPress;
     private WebChromeClient chromeClient; // kept here: getWebChromeClient() needs Android 8
 
+    // Pins the full-screen video to the screen so it cannot be shifted or cut off
+    private static final String FIT_PLAYER = "(function(){if(document.getElementById('tv-player'))return;var s=document.createElement('style');s.id='tv-player';s.textContent=\".inline-player-wrap.fire-full{top:0!important;left:0!important;width:100vw!important;height:100vh!important;overflow:clip!important;transform:none!important}.fire-full .inline-player-ratio{overflow:clip!important}.fire-full .inline-player-ratio iframe{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important}*:has(.fire-full){transform:none!important;animation:none!important;filter:none!important;contain:none!important}\";document.head.appendChild(s)})()";
+
     private static final String EXIT_PLAYER_FULL =
             "(function(){if(!document.querySelector('.fire-full'))return false;"
                     + "document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));"
@@ -228,7 +231,10 @@ public class MainActivity extends Activity {
             progress.setVisibility(View.GONE);
             if (BuildConfig.IS_TV) {
                 // Switch on the website's own Fire TV mode (it has its own highlight and remote controls)
-                if (isOurSite(Uri.parse(url))) view.evaluateJavascript(ENABLE_FIRE_MODE, null);
+                if (isOurSite(Uri.parse(url))) {
+                    view.evaluateJavascript(ENABLE_FIRE_MODE, null);
+                    view.evaluateJavascript(FIT_PLAYER, null);
+                }
                 focusPage();
             }
         }
